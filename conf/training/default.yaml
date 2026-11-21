@@ -1,5 +1,5 @@
 # Optuna search paramters
-num_experiments: 100
+num_experiments: 200
 n_trials: 200
 theta_k_in_upper_bound: 2.0
 theta_k_in_lower_bound: -2.0
