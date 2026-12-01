@@ -33,9 +33,10 @@ __all__ = [
     "generate_synthetic_network",
     "SyntheticNetwork",
     "DegreeAcceptance",
+    "UncoveredFlowWarning",
 ]
 
-_PIPELINE_EXPORTS = {"generate_synthetic_network", "SyntheticNetwork", "DegreeAcceptance"}
+_PIPELINE_EXPORTS = {"generate_synthetic_network", "SyntheticNetwork", "DegreeAcceptance", "UncoveredFlowWarning"}
 
 
 def __getattr__(name):

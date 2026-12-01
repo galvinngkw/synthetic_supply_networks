@@ -1,0 +1,60 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    name: tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install (CPU-only torch keeps the job small)
+        run: |
+          uv venv --python ${{ matrix.python-version }}
+          uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install -e . pytest
+      - name: Run tests
+        run: .venv/bin/python -m pytest -q
+
+  installed-package:
+    # Checks what a user gets from pip: configs ship inside the package, data does not.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Build the wheel
+        run: uv build --wheel -o dist
+      - name: Install it into a fresh environment
+        run: |
+          uv venv --python 3.12 /tmp/venv
+          uv pip install --python /tmp/venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --python /tmp/venv/bin/python dist/*.whl
+      - name: Generate a small network from outside the repository
+        working-directory: /tmp
+        env:
+          REPO_DATA: ${{ github.workspace }}/data
+        run: |
+          /tmp/venv/bin/python - <<'EOF'
+          import os, warnings, zipfile, glob
+          import network_generator.config as c
+          from network_generator import DegreeAcceptance, NetworkConfig, generate_synthetic_network
+
+          assert not c.IN_CHECKOUT and c.DATA_PATH is None, (c.IN_CHECKOUT, c.DATA_PATH)
+          NetworkConfig()  # default YAMLs load from the packaged copy
+          wheel = glob.glob(os.path.join(os.environ["GITHUB_WORKSPACE"], "dist", "*.whl"))[0]
+          assert not [n for n in zipfile.ZipFile(wheel).namelist() if n.endswith((".pkl", ".npz"))], "wheel must not contain tables"
+
+          warnings.simplefilter("ignore")
+          result = generate_synthetic_network(
+              "HUN", 2015, num_firms=2_000, acceptance=DegreeAcceptance.none(), seed=0, data_path=os.environ["REPO_DATA"]
+          )
+          print(result.iot_report().to_string())
+          EOF

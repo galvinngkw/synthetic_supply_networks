@@ -2,6 +2,7 @@ import dataclasses
 import json
 import pickle
 import shutil
+import warnings
 
 import numpy as np
 import pytest
@@ -152,15 +153,21 @@ def test_degree_draws_no_graph_can_realise_are_rejected():
 
 
 def test_generate_synthetic_network_end_to_end(tmp_path):
-    from network_generator import DegreeAcceptance, generate_synthetic_network
+    from network_generator import DegreeAcceptance, UncoveredFlowWarning, generate_synthetic_network
 
     def run():
         return generate_synthetic_network(
             "HUN", 2015, num_firms=3_000, acceptance=DegreeAcceptance.none(), seed=0, data_path=REPO / "data"
         )
 
-    result = run()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = run()
     report = result.iot_report()
+    # The warning fires exactly when some positive table cell has no firm-to-firm link (3,000 firms leave several uncovered).
+    uncovered_warnings = [w for w in caught if issubclass(w.category, UncoveredFlowWarning)]
+    assert report["uncovered_cells"] > 0
+    assert len(uncovered_warnings) == 1 and f"{int(report['uncovered_cells'])} industry pairs" in str(uncovered_warnings[0].message)
     assert result.weights.shape == (3_000, 3_000)
     assert report["num_edges"] > 0
     # Every industry pair that has edges is rescaled exactly to the target; what is missing is the uncovered flow.
@@ -174,8 +181,23 @@ def test_generate_synthetic_network_end_to_end(tmp_path):
         result.save(tmp_path / "bad", edge_format="xlsx")
 
     # Same seed, same network: identical edges, weights and firm assignment.
-    again = run()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UncoveredFlowWarning)
+        again = run()
     a, b = result.weights.coalesce(), again.weights.coalesce()
     assert torch.equal(a.indices(), b.indices())
     assert torch.equal(a.values(), b.values())
     assert torch.equal(result.firm_to_industry, again.firm_to_industry)
+
+
+def test_no_uncovered_flow_warning_when_every_pair_is_covered(monkeypatch):
+    """With a table whose positive cells all get links (here: a tiny table on 2 industries), no warning is raised."""
+    import network_generator.pipeline as pl
+    from network_generator import DegreeAcceptance, UncoveredFlowWarning
+
+    two_by_two = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    monkeypatch.setattr(pl, "load_input_output_table", lambda **kw: (two_by_two, two_by_two.numpy(), 2))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UncoveredFlowWarning)
+        result = pl.generate_synthetic_network("HUN", 2015, num_firms=2_000, acceptance=DegreeAcceptance.none(), seed=0)
+    assert result.iot_report()["uncovered_cells"] == 0

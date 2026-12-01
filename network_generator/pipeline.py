@@ -19,6 +19,7 @@ The steps are the ones in ``runner.ipynb``:
 
 import json
 import random
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,6 +41,10 @@ from network_generator.initialization import (
 from network_generator.metrics import compute_degrees_from_model, compute_hill_exponent
 from network_generator.oecd_icio.store import DEFAULT_RELEASE
 from network_generator.utils import firm_model_to_iot, scale_by_iot
+
+
+class UncoveredFlowWarning(UserWarning):
+    """Some industry pairs with positive flow in the target table got no firm-to-firm link, so their flow is missing from the network."""
 
 
 @dataclass(frozen=True)
@@ -355,7 +360,7 @@ def generate_synthetic_network(
     )
     weights = scale_by_iot(weights, iot, firm_to_industry)
 
-    return SyntheticNetwork(
+    result = SyntheticNetwork(
         weights=weights,
         firm_to_industry=firm_to_industry,
         target_iot=iot,
@@ -367,3 +372,16 @@ def generate_synthetic_network(
         draws={"out_degree": out_draws, "in_degree": in_draws},
         optuna_trials=trials,
     )
+
+    # scale_by_iot can only rescale industry pairs that have at least one link; until the configuration model guarantees that, say what was lost.
+    report = result.iot_report()
+    if report["uncovered_cells"] > 0:
+        warnings.warn(
+            f"{int(report['uncovered_cells'])} industry pairs with positive flow in the "
+            f"{network_config.country_code} {network_config.country_year} table got no firm-to-firm link; "
+            f"{report['uncovered_share_of_flow']:.4%} of total intermediate flow is missing from the network. "
+            "A degree-preserving repair of the configuration model is planned.",
+            UncoveredFlowWarning,
+            stacklevel=2,
+        )
+    return result
