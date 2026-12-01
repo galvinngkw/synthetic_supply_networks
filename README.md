@@ -18,10 +18,28 @@ This repository builds synthetic supply networks by:
 
 ## Installation
 
-Dependencies are declared in `pyproject.toml` (Python ≥ 3.12). The recommended installer is [`uv`](https://docs.astral.sh/uv/); see the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) if you do not have it yet.
+### As a package
+
+To generate networks without the paper's notebooks and scripts (Python ≥ 3.11):
 
 ```bash
-git clone <repository-url>
+pip install git+https://github.com/galvinngkw/synthetic_supply_networks
+```
+
+```python
+from network_generator import generate_synthetic_network
+
+result = generate_synthetic_network("HUN", 2015, num_firms=100_000, seed=1)
+```
+
+The package contains no data. On first use it downloads the input-output table it needs (100–200 KB per country) from this repository's GitHub releases, checks it against a checksum pinned in the package, and caches it; see Data below. The default configuration ships inside the package; to change it, pass your own `NetworkConfig`, `TargetConfig` or `TrainingConfig`.
+
+### From a clone (for the paper and development)
+
+Dependencies are declared in `pyproject.toml` (Python ≥ 3.11). The recommended installer is [`uv`](https://docs.astral.sh/uv/); see the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) if you do not have it yet.
+
+```bash
+git clone https://github.com/galvinngkw/synthetic_supply_networks
 cd synthetic_supply_networks
 uv sync --group dev --group paper
 ```
@@ -53,8 +71,8 @@ The generator targets a country's industry × industry input–output table from
 
 `data_iot.load_input_output_table` finds a table in this order:
 
-1. `data/{COUNTRY_CODE}.pkl` (a dict year → matrix), so existing checkouts and hand-made tables keep working;
-2. the local cache, `~/.cache/synthetic_supply_networks/oecd_icio` (override with `SSN_DATA_CACHE`);
+1. a local folder of `{COUNTRY_CODE}.pkl` files (a dict year → matrix): the repository's `data/` when running from a clone, or any folder passed as `data_path`. A table file that exists there must be valid and hold the requested year, otherwise loading fails rather than silently using another source; countries without a file fall through. Installed packages have no default folder;
+2. the local cache, `~/.cache/synthetic_supply_networks/oecd_icio` (override with `SSN_DATA_CACHE`), re-checked against the pinned manifest on every read;
 3. the project mirror, downloaded on first use. The mirror's manifest is checked against the sha256 pinned in `network_generator/oecd_icio/releases.yaml` and every table against that manifest, so a given commit always runs on the same numbers. Mirror tables are `.npz` files read without pickle.
 
 To download tables ahead of time (e.g. before going offline): `python -m network_generator.oecd_icio fetch HUN DEU` (all countries if none given).
@@ -83,7 +101,15 @@ python -m network_generator.oecd_icio build \
 
 Bundle checksums are pinned in `network_generator/oecd_icio/releases.yaml`; an unpinned or changed bundle stops the build unless you pass `--allow-unpinned` (and then record its sha256 there). Bundles are cached by checksum under `~/.cache/synthetic_supply_networks/oecd_icio` (override with `SSN_DATA_CACHE`). The build writes `data/MANIFEST.json` with the checksums of every source bundle, CSV and output table.
 
-To publish a build to the mirror: `python -m network_generator.oecd_icio package <build> <assets>` writes `{ISO3}.npz` and a `MANIFEST.json` that keeps the source checksums; upload the folder's contents to the release named by `mirror.url` and pin the printed `manifest_sha256` in `releases.yaml`.
+To publish a build to the mirror (maintainers):
+
+```bash
+python -m network_generator.oecd_icio package <build> <assets>   # writes {ISO3}.npz + MANIFEST.json, prints its sha256
+gh release create data-oecd-icio-2021-v1 --title "OECD ICIO 2021 tables (v1)" \
+    --notes "Built by network_generator.oecd_icio; see MANIFEST.json and DATA_NOTICE.md." <assets>/*
+```
+
+The tag must match the release's `mirror.url` in `releases.yaml`. Then set that release's `mirror.manifest_sha256` to the printed checksum and commit. A published release is never changed in place: to update the tables, publish a new tag (`-v2`, …), point `mirror.url` at it and pin the new checksum. The `mirror` workflow downloads every pinned release weekly and fails if anything no longer matches.
 
 To check a fresh build against the committed tables, build into another folder and run `python -m network_generator.oecd_icio compare <built> data`. The regression test does the same when `ICIO2021_CSV_DIR` points to a folder of ICIO 2021 CSVs: `ICIO2021_CSV_DIR=... pytest tests/test_oecd_icio.py`.
 
