@@ -13,7 +13,7 @@ oecd_icio_2021:
   round_decimals: 1
   mirror:
     url: https://github.com/galvinngkw/synthetic_supply_networks/releases/download/data-oecd-icio-2021-v1
-    manifest_sha256: null
+    manifest_sha256: de3b3195194d99218e1e77e9bf920218b4bff78ce2f562b6ddd9c5dc0e1de447
   # Per-year CSV checksums (the browser unzips the bundles, so these are what can be checked).
   csv_sha256:
     1995: 0bb86a4ce10f3b04b01a192d635e6757b77dbcae68708e9376bae2365da8345b
@@ -53,7 +53,7 @@ oecd_icio_2025:
   - ROW
   mirror:
     url: https://github.com/galvinngkw/synthetic_supply_networks/releases/download/data-oecd-icio-2025-v1
-    manifest_sha256: null
+    manifest_sha256: 3860c5d0cd0d0f23c1459158b65410c7e729d9254b0fc843eefb58486e458911
   bundles:
   # sha256 of each OECD EXT zip as published; a download must match exactly.
   - bundle_id: 2006-2010

@@ -37,10 +37,8 @@ jobs:
           uv venv --python 3.12 /tmp/venv
           uv pip install --python /tmp/venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
           uv pip install --python /tmp/venv/bin/python dist/*.whl
-      - name: Generate a small network from outside the repository
+      - name: Generate a small network from outside the repository, with tables from the mirror
         working-directory: /tmp
-        env:
-          REPO_DATA: ${{ github.workspace }}/data
         run: |
           /tmp/venv/bin/python - <<'EOF'
           import os, warnings, zipfile, glob
@@ -53,8 +51,7 @@ jobs:
           assert not [n for n in zipfile.ZipFile(wheel).namelist() if n.endswith((".pkl", ".npz"))], "wheel must not contain tables"
 
           warnings.simplefilter("ignore")
-          result = generate_synthetic_network(
-              "HUN", 2015, num_firms=2_000, acceptance=DegreeAcceptance.none(), seed=0, data_path=os.environ["REPO_DATA"]
-          )
+          # No data_path: an installed package downloads the table from the pinned GitHub release.
+          result = generate_synthetic_network("HUN", 2015, num_firms=2_000, acceptance=DegreeAcceptance.none(), seed=0)
           print(result.iot_report().to_string())
           EOF
