@@ -18,10 +18,28 @@ This repository builds synthetic supply networks by:
 
 ## Installation
 
-Dependencies are declared in `pyproject.toml` (Python ≥ 3.12). The recommended installer is [`uv`](https://docs.astral.sh/uv/); see the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) if you do not have it yet.
+### As a package
+
+To generate networks without the paper's notebooks and scripts (Python ≥ 3.11):
 
 ```bash
-git clone <repository-url>
+pip install git+https://github.com/galvinngkw/synthetic_supply_networks
+```
+
+```python
+from network_generator import generate_synthetic_network
+
+result = generate_synthetic_network("HUN", 2015, num_firms=100_000, seed=1)
+```
+
+The package contains no data. On first use it downloads the input-output table it needs (100–200 KB per country) from this repository's GitHub releases, checks it against a checksum pinned in the package, and caches it; see Data below. The default configuration ships inside the package; to change it, pass your own `NetworkConfig`, `TargetConfig` or `TrainingConfig`.
+
+### From a clone (for the paper and development)
+
+Dependencies are declared in `pyproject.toml` (Python ≥ 3.11). The recommended installer is [`uv`](https://docs.astral.sh/uv/); see the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) if you do not have it yet.
+
+```bash
+git clone https://github.com/galvinngkw/synthetic_supply_networks
 cd synthetic_supply_networks
 uv sync --group dev --group paper
 ```
@@ -49,31 +67,57 @@ Key packages and their roles:
 
 ### Data
 
-This project uses input-output tables from the OECD Inter-Country
-Input-Output (ICIO) database, 2021 edition.
+The generator targets a country's industry × industry input–output table from the OECD ICIO 2021 edition (66 countries, 45 industries, 1995–2018). Each table is the matrix of **total intermediate use**: entry (i, j) is what industry j of the country buys from industry i of every supplier country, domestic and imported, in millions of USD. China's and Mexico's processing-trade splits (CN1/CN2, MX1/MX2) are summed into CHN and MEX; ROW is dropped.
 
-The OECD tables used by the project are stored under [`data/`](data/) as
-Python pickle (`.pkl`) files named `{COUNTRY_CODE}.pkl`, such as
-`HUN.pkl`. Each file maps a year to an industry-by-industry input-output
-matrix measured in millions of USD. The loader rescales the values using
-`monetary_unit` in `NetworkConfig`; see
-`data_iot.load_input_output_table`.
+`data_iot.load_input_output_table` finds a table in this order:
 
-The default configuration in `conf/network/default.yaml` uses Hungary
-(`HUN`) for 2015. To use another country or year, ensure that the
-corresponding `data/{COUNTRY_CODE}.pkl` file contains the requested table.
+1. a local folder of `{COUNTRY_CODE}.pkl` files (a dict year → matrix): the repository's `data/` when running from a clone, or any folder passed as `data_path`. A table file that exists there must be valid and hold the requested year, otherwise loading fails rather than silently using another source; countries without a file fall through. Installed packages have no default folder;
+2. the local cache, `~/.cache/synthetic_supply_networks/oecd_icio` (override with `SSN_DATA_CACHE`), re-checked against the pinned manifest on every read;
+3. the project mirror, downloaded on first use. The mirror's manifest is checked against the sha256 pinned in `network_generator/oecd_icio/releases.yaml` and every table against that manifest, so a given commit always runs on the same numbers. Mirror tables are `.npz` files read without pickle.
 
-The `.pkl` files contain OECD data or reformatted OECD data. Converting the
-tables to Python pickle format does not change the terms applicable to the
-underlying data. These files are not covered by the repository's MIT
-License.
+To download tables ahead of time (e.g. before going offline): `python -m network_generator.oecd_icio fetch HUN DEU` (all countries if none given).
 
-See [`data/README.md`](data/README.md) for file-level provenance and
-[`DATA_NOTICE.md`](DATA_NOTICE.md) for attribution and applicable data
-terms.
+If a table is in none of these places, the error message explains how to rebuild it from the raw OECD files (below).
 
-> **Security:** Python pickle files can execute code when loaded. Only load
-> `.pkl` files obtained from a trusted source.
+**Editions.** Each OECD edition is a separate release in `network_generator/oecd_icio/releases.yaml`, with its own pinned source files, mirror and cache; choose one with `release=` (`generate_synthetic_network`, `load_input_output_table`) or `--release` on the command line. A local folder is only used for the release named in its `MANIFEST.json` (a folder without one counts as `oecd_icio_2021`), so asking for one edition never returns another's tables.
+
+| Release | Industries | Countries | Years | Notes |
+|---|---|---|---|---|
+| `oecd_icio_2021` (default) | 45 | 66 | 1995–2018 | used in the paper; cells rounded to 0.1 million USD, as in the tables the paper was run on; CSV checksums pinned per year |
+| `oecd_icio_2025` | 50 | 80 | 2006–2022 | release 2, EXT bundles; the 1995–2005 bundles are not registered yet |
+
+The generator does not depend on the number of industries; only the sector labels in the figure scripts under `paper/scripts` assume the 45-industry 2021 list.
+
+#### Rebuilding the tables from the OECD source
+
+The mirror is produced by this same build, and rebuilding is also how to use another edition or a different table definition. OECD's servers usually refuse scripted downloads, so download the CSV bundles from <http://oe.cd/icio> in a browser and pass them in:
+
+```bash
+python -m network_generator.oecd_icio build \
+    --bundle ~/Downloads/ICIO2021_1995-1999.zip \
+    --bundle ~/Downloads/ICIO2021_2015-2018.zip \
+    --out data
+```
+
+Bundle checksums are pinned in `network_generator/oecd_icio/releases.yaml`; an unpinned or changed bundle stops the build unless you pass `--allow-unpinned` (and then record its sha256 there). Bundles are cached by checksum under `~/.cache/synthetic_supply_networks/oecd_icio` (override with `SSN_DATA_CACHE`). The build writes `data/MANIFEST.json` with the checksums of every source bundle, CSV and output table.
+
+To publish a build to the mirror (maintainers):
+
+```bash
+python -m network_generator.oecd_icio package <build> <assets>   # writes {ISO3}.npz + MANIFEST.json, prints its sha256
+gh release create data-oecd-icio-2021-v1 --title "OECD ICIO 2021 tables (v1)" \
+    --notes "Built by network_generator.oecd_icio; see MANIFEST.json and DATA_NOTICE.md." <assets>/*
+```
+
+The tag must match the release's `mirror.url` in `releases.yaml`. Then set that release's `mirror.manifest_sha256` to the printed checksum and commit. A published release is never changed in place: to update the tables, publish a new tag (`-v2`, …), point `mirror.url` at it and pin the new checksum. The `mirror` workflow downloads every pinned release weekly and fails if anything no longer matches.
+
+To check a fresh build against the committed tables, build into another folder and run `python -m network_generator.oecd_icio compare <built> data`. The regression test does the same when `ICIO2021_CSV_DIR` points to a folder of ICIO 2021 CSVs: `ICIO2021_CSV_DIR=... pytest tests/test_oecd_icio.py`.
+
+#### Data terms
+
+The `.pkl` files contain OECD data or reformatted OECD data, and so do the mirror's `.npz` files. Converting the tables does not change the terms applicable to the underlying data, and these files are not covered by the repository's MIT License. See [`data/README.md`](data/README.md) for file-level provenance and [`DATA_NOTICE.md`](DATA_NOTICE.md) for attribution and applicable data terms.
+
+> **Security:** Python pickle files can execute code when loaded. Only load `.pkl` files obtained from a trusted source. Tables downloaded from the mirror are `.npz` files read with `allow_pickle=False` and checked against pinned checksums.
 
 ## Configuration
 
@@ -93,9 +137,22 @@ target_config = TargetConfig()
 training_config = TrainingConfig(n_trials=300)
 ```
 
-If you change `country_code`, ensure the matching IOT pickle exists under `data/` (e.g. `data/BEL.pkl`).
+If you change `country_code`, the matching table is taken from `data/` if present, otherwise from the cache or the mirror (see Data).
 
 ## Running the project
+
+### Quick start: one call
+
+```python
+from network_generator.pipeline import generate_synthetic_network
+
+result = generate_synthetic_network("HUN", 2015, num_firms=100_000, seed=1)
+result.iot_report()          # industry aggregate vs the OECD target (incl. flow lost to industry pairs without edges)
+result.stats()               # network statistics vs the empirical targets in conf/target
+result.save("out/hun_2015")  # edges, firm -> industry map, target table, run.json
+```
+
+This fetches the target table (see Data), draws Burr degrees until they pass the paper's acceptance bounds (`DegreeAcceptance`; use `DegreeAcceptance.none()` for small test networks), builds the topology, populates weights and rescales them to the table. Pass `optimize=True` to tune the four weight exponents with Optuna (`conf/training`) instead of using the values in `conf/network`. A 100,000-firm run without Optuna takes about 20 seconds on a laptop.
 
 ### Main notebook: `runner.ipynb`
 
@@ -173,6 +230,8 @@ synthetic_supply_networks/
 │   ├── diagnostics.py             # compute_network_stats → DataFrame
 │   ├── visualization.py           # Network / IOT visualization
 │   ├── utils.py                   # firm_model_to_iot, scale_by_iot
+│   ├── pipeline.py                # generate_synthetic_network: country/year → synthetic network
+│   ├── oecd_icio/                 # OECD ICIO tables: build from raw files, mirror, cache
 │   ├── optuna_search/
 │   │   ├── search_algo_fourparams.py   # optuna_search_single_experiment
 │   │   └── run_multiple_times.py       # run_optuna_theta_multiple_experiments
