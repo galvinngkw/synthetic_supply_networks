@@ -6,21 +6,26 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-import torch    
+import torch
 from tqdm import tqdm
 
 from network_generator.config import NetworkConfig, TargetConfig
-from network_generator.data_iot import load_input_output_table, assign_firms_to_industries
+from network_generator.data_iot import (
+    assign_firms_to_industries,
+    load_input_output_table,
+)
 from network_generator.initialization import (
     directed_configuration_model,
     generate_burr_degrees,
     generate_burr_degrees_matching_sum,
-    get_parameters_for_burr_distribution,
     generate_initial_strength_fitnesses,
+    get_parameters_for_burr_distribution,
     triangular_wedge_matching,
 )
 from network_generator.metrics import compute_degrees_from_model, compute_hill_exponent
-from network_generator.optuna_search.search_algo_fourparams import optuna_search_single_experiment
+from network_generator.optuna_search.search_algo_fourparams import (
+    optuna_search_single_experiment,
+)
 
 THETA_KEYS = (
     "theta_k_in",
@@ -159,14 +164,10 @@ def run_optuna_theta_multiple_experiments(
     burr_alpha_indeg = float(network_config.burr_alpha_indeg)
     burr_var_log_indeg = float(network_config.burr_var_log_indeg)
     target_average_connection = float(target_config.target_average_connection)
-    burr_max_outdeg = torch.tensor(
-        network_config.burr_max_outdeg, dtype=torch.float32
-    )
-    burr_max_indeg = torch.tensor(
-        network_config.burr_max_indeg, dtype=torch.float32
-    )
+    burr_max_outdeg = torch.tensor(network_config.burr_max_outdeg, dtype=torch.float32)
+    burr_max_indeg = torch.tensor(network_config.burr_max_indeg, dtype=torch.float32)
 
-    data_iot_torch, _data_iot_np, num_industries = load_input_output_table(
+    data_iot_torch, _, num_industries = load_input_output_table(
         data_path=data_path,
         country_code=network_config.country_code,
         year=network_config.country_year,
@@ -209,9 +210,16 @@ def run_optuna_theta_multiple_experiments(
             noise_strength=network_config.noise_amount_for_reordering_burrkiko,
         )
 
+        firm_to_industry_tensor = assign_firms_to_industries(num_firms, data_iot_torch)
+
         adj_mat_init = directed_configuration_model(
-            in_deg_seq_burr, test_reordered_out_deg_seq_burr
+            in_deg_seq_burr,
+            test_reordered_out_deg_seq_burr,
+            firm_to_industry_tensor,
+            num_industries,
+            data_iot_torch,
         )
+
         in_deg_seq_init, out_deg_seq_init = compute_degrees_from_model(adj_mat_init)
 
         in_str_seq_init, out_str_seq_init = generate_initial_strength_fitnesses(
@@ -223,8 +231,6 @@ def run_optuna_theta_multiple_experiments(
             num_of_firms=num_firms,
             monetary_unit=monetary_unit,
         )
-
-        firm_to_industry_tensor = assign_firms_to_industries(num_firms, data_iot_torch)
 
         optuna_runner = optuna_search_single_experiment(
             in_deg=in_deg_seq_init,

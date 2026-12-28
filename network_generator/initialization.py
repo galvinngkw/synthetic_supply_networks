@@ -8,12 +8,16 @@ This module provides functions for:
 - Populating edge weights based on degrees and strengths using four theta parameters
 """
 
+import math
+
 import igraph as ig
 import numpy as np
 import torch
 from scipy import optimize
 from scipy.special import gammaln, polygamma
 from scipy.stats import burr12
+
+from network_generator.utils import firm_model_to_iot
 
 # -----------------------------------------------------------------------------
 # Degree Sequence Generation
@@ -79,17 +83,50 @@ def generate_burr_degrees(
 
 
 def generate_burr_degrees_matching_sum(
-    c_val, d_val, lam_val, max_cutoff, num_of_firms, degree_sum
-):
+    c_val: float,
+    d_val: float,
+    lam_val: float,
+    max_cutoff: torch.Tensor,
+    num_of_firms: int,
+    degree_sum: int | torch.Tensor,
+) -> torch.Tensor:
+    """Adjust a Burr degree sequence to match degree_sum within the cutoff.
+
+    The difference is seq.sum() - degree_sum: positive means subtract degrees,
+    negative means add them. Firms are sampled proportionally to their current
+    degrees among those with capacity to adjust, or uniformly if all eligible
+    degrees are zero. Each batch is limited by zero and the maximum degree;
+    any remaining difference is redistributed until the sum matches exactly.
+
+    Assumes the initial draw is within the degree bounds. Raises ValueError
+    if degree_sum is outside [0, num_of_firms * max_degree].
+    """
+    max_degree = math.floor(float(max_cutoff) * num_of_firms)
+    capacity = num_of_firms * max_degree
+    if not 0 <= degree_sum <= capacity:
+        raise ValueError(
+            f"degree_sum must lie between 0 and the maximum feasible sum {capacity}"
+        )
+    if degree_sum == 0:
+        return torch.zeros(num_of_firms, dtype=torch.int64)
+
     seq = generate_burr_degrees(c_val, d_val, lam_val, max_cutoff, num_of_firms)
     difference = int((seq.sum() - degree_sum).item())
     while difference != 0:
-        probs = seq.float() / seq.sum().float()
-        ss = torch.multinomial(probs, num_samples=abs(difference), replacement=True)
+        available = seq if difference > 0 else max_degree - seq
+        weights = seq.double().masked_fill(available == 0, 0)
+        if weights.sum().item() == 0:
+            weights = (available > 0).double()
+        selected = torch.multinomial(
+            weights, num_samples=abs(difference), replacement=True
+        )
+        adjustment = torch.minimum(
+            torch.bincount(selected, minlength=num_of_firms), available
+        )
         if difference > 0:
-            seq -= torch.bincount(ss, minlength=num_of_firms)
+            seq -= adjustment
         else:
-            seq += torch.bincount(ss, minlength=num_of_firms)
+            seq += adjustment
         difference = int((seq.sum() - degree_sum).item())
     return seq
 
@@ -150,47 +187,218 @@ def triangular_wedge_matching(
 def directed_configuration_model(
     in_deg_seq: torch.Tensor,
     out_deg_seq: torch.Tensor,
+    firm_to_industry_tensor: torch.Tensor,
+    num_industries: int,
+    data_iot_torch: torch.Tensor,
+    *,
+    max_swap_attempts: int = 10_000,
 ) -> torch.Tensor:
-    """Sample an adjacency matrix using the directed configuration model.
+    """Sample a simple directed graph and repair missing positive IOT pairs.
 
-    Uses igraph's Degree_Sequence method with simplification to remove
-    self-loops and parallel edges.
+    Sample with igraph's Degree_Sequence method, then remove self-loops and
+    parallel edges before checking industry-level support.
+
+    For a missing industry pair (u, v), replace i -> b and a -> j with
+    i -> j and a -> b, where i belongs to u and j belongs to v. Both new
+    edges must be loop-free and absent from the graph. A swap must also
+    retain support for every previously supported positive IOT entry.
+
+    Candidate edges are sampled uniformly within the relevant industries,
+    implicitly selecting firms proportionally to their current out-/in-degree.
+    Small candidate sets are searched exhaustively in random order; larger
+    sets use at most max_swap_attempts random proposals per pair per pass.
+    Failed pairs are retried after other repairs, until a pass makes no progress.
+    NumPy's random seed controls the repair proposals.
+
+    The swaps preserve the degrees of the sampled, simplified graph, which
+    can already be lower than the requested degree sequences.
+    One swap can repair two pairs.
+    Existing edges for nonpositive IOT entries are allowed.
 
     Args:
-        in_deg_seq: In-degree sequence (must sum to same value as out_deg_seq).
-        out_deg_seq: Out-degree sequence.
+        in_deg_seq: Nonnegative integer in-degrees, one per firm.
+        out_deg_seq: Nonnegative integer out-degrees with the same sum.
+        firm_to_industry_tensor: Industry index for each firm (zero-based).
+        num_industries: Number of industries.
+        data_iot_torch: Square IOT whose positive entries require graph support.
+        max_swap_attempts: Positive search budget per missing pair per pass.
 
     Returns:
-        Sparse COO tensor representing the adjacency matrix.
+        Coalesced sparse COO adjacency tensor with unit edge weights.
 
     Raises:
-        AssertionError: If degree sequences don't sum to the same value.
+        ValueError: Invalid inputs or a necessary feasibility condition fails.
+        RuntimeError: The bounded swap search cannot repair all missing pairs.
+            This does not prove that no other degree-preserving repair exists.
     """
+    if num_industries < 1:
+        raise ValueError("num_industries must be positive")
+    if not isinstance(max_swap_attempts, int) or max_swap_attempts < 1:
+        raise ValueError("max_swap_attempts must be a positive integer")
+    if in_deg_seq.ndim != 1 or out_deg_seq.shape != in_deg_seq.shape:
+        raise ValueError("Degree sequences must be one-dimensional and equally sized")
+    for degrees in (in_deg_seq, out_deg_seq):
+        if (
+            degrees.is_complex()
+            or not torch.isfinite(degrees).all().item()
+            or (degrees < 0).any().item()
+            or (degrees != degrees.long()).any().item()
+        ):
+            raise ValueError(
+                "Degree sequences must contain nonnegative finite integers"
+            )
+    if in_deg_seq.sum().item() != out_deg_seq.sum().item():
+        raise ValueError("In-degree and out-degree sums must match")
+
+    num_firms = in_deg_seq.numel()
+    if firm_to_industry_tensor.shape != (num_firms,):
+        raise ValueError("firm_to_industry_tensor must contain one index per firm")
+    if (
+        firm_to_industry_tensor.is_complex()
+        or not torch.isfinite(firm_to_industry_tensor).all().item()
+        or (firm_to_industry_tensor < 0).any().item()
+        or (firm_to_industry_tensor >= num_industries).any().item()
+        or (firm_to_industry_tensor != firm_to_industry_tensor.long()).any().item()
+    ):
+        raise ValueError("Industry indices must be integers in [0, num_industries)")
+    if data_iot_torch.shape != (num_industries, num_industries):
+        raise ValueError(
+            "data_iot_torch must have shape (num_industries, num_industries)"
+        )
+    if data_iot_torch.is_complex() or not torch.isfinite(data_iot_torch).all().item():
+        raise ValueError("data_iot_torch must contain finite real values")
+
+    mapping = firm_to_industry_tensor
+    industries = mapping.numpy()
+    required = (data_iot_torch > 0).numpy()
+    firm_counts = np.bincount(industries, minlength=num_industries)
+    empty_pairs = required & ((firm_counts[:, None] == 0) | (firm_counts[None, :] == 0))
+    if empty_pairs.any():
+        raise ValueError("A positive IOT entry involves an industry with no firms")
+    if (required.diagonal() & (firm_counts < 2)).any():
+        raise ValueError(
+            "A positive within-industry IOT entry needs at least two firms"
+        )
 
     in_list = in_deg_seq.int().tolist()
     out_list = out_deg_seq.int().tolist()
 
-    assert sum(in_list) == sum(out_list), "In-degree and out-degree sums must match"
-
-    N = len(in_list)
-
-    # Generate graph using configuration model
+    # Generate the initial graph, then remove parallel edges and self-loops.
     g = ig.Graph.Degree_Sequence(out=out_list, in_=in_list, method="simple")
-
-    # Remove parallel edges and self-loops
     g_simple = g.simplify(multiple=True, loops=True)
 
-    # Convert to sparse tensor
     edges = g_simple.get_edgelist()
-    indices = torch.tensor(edges).t()  # [2, E]
+    indices = torch.tensor(edges, dtype=torch.long).reshape(-1, 2).t()  # [2, E]
     values = torch.ones(indices.shape[1])
-
-    # Verify no duplicates
     assert indices.size(1) == torch.unique(indices, dim=1).size(
         1
     ), "Duplicate edges detected"
+    adjacency = torch.sparse_coo_tensor(
+        indices, values, (num_firms, num_firms)
+    ).coalesce()
 
-    return torch.sparse_coo_tensor(indices, values, (N, N)).coalesce()
+    aggregated = firm_model_to_iot(adjacency, mapping, num_industries)
+    missing = required & (aggregated.numpy() == 0)
+    if not missing.any():
+        return adjacency
+
+    sources, targets = adjacency.indices().numpy().copy()
+    source_industries = industries[sources]
+    target_industries = industries[targets]
+    # Integer counts avoid accumulating floating-point error during swaps.
+    counts = np.bincount(
+        source_industries * num_industries + target_industries,
+        minlength=num_industries**2,
+    ).reshape(num_industries, num_industries)
+    if (counts.sum(axis=1) < required.sum(axis=1)).any():
+        raise ValueError(
+            "An industry has too few outgoing edges for its positive IOT pairs"
+        )
+    if (counts.sum(axis=0) < required.sum(axis=0)).any():
+        raise ValueError(
+            "An industry has too few incoming edges for its positive IOT pairs"
+        )
+
+    edge_keys = set((sources * num_firms + targets).tolist())
+    outgoing_order = np.argsort(source_industries, kind="stable")
+    incoming_order = np.argsort(target_industries, kind="stable")
+    outgoing_offsets = np.concatenate(([0], counts.sum(axis=1).cumsum()))
+    incoming_offsets = np.concatenate(([0], counts.sum(axis=0).cumsum()))
+    incoming_positions = np.empty(len(targets), dtype=np.int64)
+    incoming_positions[incoming_order] = np.arange(len(targets))
+
+    while missing.any():
+        repaired = False
+        for u, v in np.argwhere(missing):
+            if counts[u, v] > 0:
+                continue  # A previous swap may have repaired its companion pair too.
+            outgoing = outgoing_order[outgoing_offsets[u] : outgoing_offsets[u + 1]]
+            incoming = incoming_order[incoming_offsets[v] : incoming_offsets[v + 1]]
+            num_candidates = len(outgoing) * len(incoming)
+            if num_candidates <= max_swap_attempts:
+                proposals = np.random.permutation(num_candidates)
+            else:
+                proposals = np.random.randint(
+                    num_candidates, size=max_swap_attempts, dtype=np.int64
+                )
+
+            for proposal in proposals:
+                first = outgoing[proposal // len(incoming)]
+                second = incoming[proposal % len(incoming)]
+                i, b = int(sources[first]), int(targets[first])
+                a, j = int(sources[second]), int(targets[second])
+                if i == j or a == b:
+                    continue
+                new_first, new_second = i * num_firms + j, a * num_firms + b
+                if new_first in edge_keys or new_second in edge_keys:
+                    continue
+
+                x, w = industries[a], industries[b]
+                # Because (u, v) is absent, x != u and w != v. Thus the four
+                # affected industry pairs are distinct, even when u == v.
+                if required[u, w] and counts[u, w] == 1:
+                    continue
+                if required[x, v] and counts[x, v] == 1:
+                    continue
+
+                edge_keys.remove(i * num_firms + b)
+                edge_keys.remove(a * num_firms + j)
+                edge_keys.update((new_first, new_second))
+                targets[first], targets[second] = j, b
+                counts[u, w] -= 1
+                counts[x, v] -= 1
+                counts[u, v] += 1
+                counts[x, w] += 1
+
+                # Targets exchange industries, so exchange edge IDs in the
+                # incoming buckets. Sources and all bucket sizes stay fixed.
+                first_pos, second_pos = (
+                    incoming_positions[first],
+                    incoming_positions[second],
+                )
+                incoming_order[first_pos], incoming_order[second_pos] = second, first
+                incoming_positions[first], incoming_positions[second] = (
+                    second_pos,
+                    first_pos,
+                )
+                repaired = True
+                break
+
+        missing = required & (counts == 0)
+        if missing.any() and not repaired:
+            pairs = [tuple(pair) for pair in np.argwhere(missing).tolist()]
+            raise RuntimeError(
+                f"Could not find degree-preserving swaps for {len(pairs)} positive IOT "
+                f"pairs; first pairs: {pairs[:10]}. Tried up to {max_swap_attempts} "
+                "proposals per pair per pass. Try another initial graph, a larger "
+                "search budget, or a broader rewiring strategy."
+            )
+
+    return torch.sparse_coo_tensor(
+        torch.from_numpy(np.stack((sources, targets))),
+        torch.ones(len(targets), dtype=adjacency.dtype),
+        adjacency.shape,
+    ).coalesce()
 
 
 # -----------------------------------------------------------------------------

@@ -12,8 +12,8 @@ from tqdm import tqdm
 
 from network_generator.config import NetworkConfig, TargetConfig
 from network_generator.data_iot import (
-    load_input_output_table,
     assign_firms_to_industries,
+    load_input_output_table,
 )
 from network_generator.diagnostics import compute_network_stats
 from network_generator.initialization import (
@@ -25,11 +25,7 @@ from network_generator.initialization import (
     populate_weights_fourparams,
     triangular_wedge_matching,
 )
-from network_generator.metrics import (
-    compute_degrees_from_model,
-    compute_hill_exponent,
-)
-
+from network_generator.metrics import compute_degrees_from_model, compute_hill_exponent
 from network_generator.utils import scale_by_iot
 
 # Min variance of log positive degrees; only (num_firms, target_avg_conn) pairs listed here are resampled.
@@ -234,8 +230,22 @@ def generate_multiple_networks_and_save_them(
                 noise_strength=network_config.noise_amount_for_reordering_burrkiko,
             )
 
+            # re-running assign_firms_to_industries will generate a different firm_to_industry_tensor. it is a random process.
+            firm_to_industry_tensor = assign_firms_to_industries(
+                num_firms, data_iot_torch
+            )
+
+            torch.save(
+                firm_to_industry_tensor,
+                f"{base_path}/firm_to_industry/firm_to_industry_tensor_v{itr}.pth",
+            )
+
             adj_mat_init = directed_configuration_model(
-                in_deg_seq_burr, test_reordered_out_deg_seq_burr
+                in_deg_seq_burr,
+                test_reordered_out_deg_seq_burr,
+                firm_to_industry_tensor,
+                num_industries,
+                data_iot_torch,
             )
             in_deg_seq_init, out_deg_seq_init = compute_degrees_from_model(adj_mat_init)
 
@@ -247,16 +257,6 @@ def generate_multiple_networks_and_save_them(
                 correlation=network_config.corr_lognorm_gen_fi_fo,
                 num_of_firms=num_firms,
                 monetary_unit=network_config.monetary_unit,
-            )
-
-            # re-running assign_firms_to_industries will generate a different firm_to_industry_tensor. it is a random process.
-            firm_to_industry_tensor = assign_firms_to_industries(
-                num_firms, data_iot_torch
-            )
-
-            torch.save(
-                firm_to_industry_tensor,
-                f"{base_path}/firm_to_industry/firm_to_industry_tensor_v{itr}.pth",
             )
 
             wgt_mat_pre_init = populate_weights_fourparams(
