@@ -1,6 +1,11 @@
 # Data notice
 
-The files in [`data/`](data/) contain country input-output tables derived from the OECD Inter-Country Input-Output (ICIO) 2021 release. They are distributed with this repository as Python pickle files for use by the synthetic supply network generator.
+This notice covers every copy of OECD data distributed by this project:
+
+- the files in [`data/`](data/): country input-output tables derived from the OECD Inter-Country Input-Output (ICIO) 2021 release, distributed as Python pickle files. Earlier versions of these files were taken from the OECD national Input-Output Tables, 2021 edition (now archived as `DF_IOTS_2021`); see [`data/README.md`](data/README.md);
+- the tables attached to this repository's GitHub releases (`data-oecd-icio-2021-*`, `data-oecd-icio-2025-*`), which the package downloads on demand: the same 2021 tables, and tables derived from the OECD ICIO 2025 release, distributed as NumPy `.npz` files.
+
+All of them are total intermediate use by country, industry and year, computed from the OECD files as described in `network_generator/oecd_icio`, with the source files' checksums recorded in each release's `MANIFEST.json`.
 
 ## Applicable terms
 
@@ -14,7 +19,7 @@ OECD data may be available for public use, but individual datasets may have addi
 
 When using these data, acknowledge the OECD as the source and identify the ICIO release and any transformations performed. For example:
 
-> Input-output data: OECD Inter-Country Input-Output (ICIO) 2021 release, downloaded from the OECD. The data were converted to Python pickle format for use in this repository and may have been transformed by the repository authors.
+> Input-output data: OECD Inter-Country Input-Output (ICIO) 2021 release (or 2025 release), downloaded from the OECD. The repository authors aggregated the source tables to total intermediate use by country and converted them to Python pickle and NumPy formats.
 
 This attribution is provided as a practical citation template and does not supersede the applicable OECD terms or source-specific requirements.
 

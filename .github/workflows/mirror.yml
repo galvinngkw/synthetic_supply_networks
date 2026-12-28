@@ -1,0 +1,38 @@
+name: mirror
+
+# Downloads every table of every release whose mirror manifest is pinned in releases.yaml and checks it
+# against the pins, so a removed, renamed or altered GitHub release is noticed.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - network_generator/oecd_icio/**
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install (the data layer needs no torch)
+        run: |
+          uv venv --python 3.12
+          uv pip install numpy pandas pyyaml pydantic
+      - name: Download and verify every pinned release
+        env:
+          SSN_DATA_CACHE: ${{ runner.temp }}/ssn-cache
+        run: |
+          .venv/bin/python - <<'PY'
+          from network_generator.oecd_icio import load_releases, TableStore
+
+          pinned = [r for r in load_releases().values() if r.mirror_url and r.mirror_manifest_sha256]
+          if not pinned:
+              print("no mirror pinned yet; nothing to check")
+          for release in pinned:
+              store = TableStore(release)
+              for country in store.countries():
+                  store.get(country, store.years()[0])
+              print(f"{release.release_id}: {len(store.countries())} tables downloaded and verified")
+          PY
