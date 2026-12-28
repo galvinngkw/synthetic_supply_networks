@@ -27,8 +27,16 @@ import numpy as np
 import pandas as pd
 import torch
 
-from network_generator.config import DATA_PATH, NetworkConfig, TargetConfig, TrainingConfig
-from network_generator.data_iot import assign_firms_to_industries, load_input_output_table
+from network_generator.config import (
+    DATA_PATH,
+    NetworkConfig,
+    TargetConfig,
+    TrainingConfig,
+)
+from network_generator.data_iot import (
+    assign_firms_to_industries,
+    load_input_output_table,
+)
 from network_generator.initialization import (
     directed_configuration_model,
     generate_burr_degrees,
@@ -95,9 +103,14 @@ def _accept_out(seq, n, rule: DegreeAcceptance, pct: float) -> bool:
     if not _valid_degrees(seq, n):
         return False
     return (
-        (rule.out_min_max_degree_fraction is None or seq.max().item() >= rule.out_min_max_degree_fraction * n)
+        (
+            rule.out_min_max_degree_fraction is None
+            or seq.max().item() >= rule.out_min_max_degree_fraction * n
+        )
         and (rule.out_min_log_var is None or _log_var(seq) >= rule.out_min_log_var)
-        and (rule.out_min_mean is None or seq.float().mean().item() >= rule.out_min_mean)
+        and (
+            rule.out_min_mean is None or seq.float().mean().item() >= rule.out_min_mean
+        )
         and _in_range(_hill(seq, pct), rule.out_hill_range)
     )
 
@@ -106,9 +119,8 @@ def _accept_in(seq, n, rule: DegreeAcceptance, pct: float) -> bool:
     if not _valid_degrees(seq, n):
         return False
     return (
-        (rule.in_min_log_var is None or _log_var(seq) >= rule.in_min_log_var)
-        and _in_range(_hill(seq, pct), rule.in_hill_range)
-    )
+        rule.in_min_log_var is None or _log_var(seq) >= rule.in_min_log_var
+    ) and _in_range(_hill(seq, pct), rule.in_hill_range)
 
 
 def _draw_until(draw, accept, what: str, max_attempts: int) -> tuple[torch.Tensor, int]:
@@ -153,7 +165,9 @@ class SyntheticNetwork:
 
     def aggregate_iot(self) -> torch.Tensor:
         """The synthetic network summed back to industry x industry."""
-        return firm_model_to_iot(self.weights, self.firm_to_industry, self.num_industries)
+        return firm_model_to_iot(
+            self.weights, self.firm_to_industry, self.num_industries
+        )
 
     def iot_report(self) -> pd.Series:
         """How well the industry aggregate reproduces the target table.
@@ -168,9 +182,13 @@ class SyntheticNetwork:
                 "target_total": target.sum().item(),
                 "synthetic_total": agg.sum().item(),
                 "max_abs_cell_error": (agg - target).abs().max().item(),
-                "relative_total_error": ((agg.sum() - target.sum()) / target.sum()).item(),
+                "relative_total_error": (
+                    (agg.sum() - target.sum()) / target.sum()
+                ).item(),
                 "uncovered_cells": int(uncovered.sum().item()),
-                "uncovered_share_of_flow": (target[uncovered].sum() / target.sum()).item(),
+                "uncovered_share_of_flow": (
+                    target[uncovered].sum() / target.sum()
+                ).item(),
                 "num_edges": int(self.weights._nnz()),
                 "num_firms": self.network_config.num_firms,
             }
@@ -209,7 +227,9 @@ class SyntheticNetwork:
         ``edge_format`` is ``"csv"`` (default, no extra dependency) or ``"parquet"`` (smaller and faster for large networks; needs ``pyarrow``).
         """
         if edge_format not in ("csv", "parquet"):
-            raise ValueError(f"edge_format must be 'csv' or 'parquet', not {edge_format!r}")
+            raise ValueError(
+                f"edge_format must be 'csv' or 'parquet', not {edge_format!r}"
+            )
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         edges = self.edge_list()
@@ -217,8 +237,15 @@ class SyntheticNetwork:
             edges.to_parquet(out / "edges.parquet", index=False)
         else:
             edges.to_csv(out / "edges.csv", index=False)
-        pd.DataFrame({"firm": np.arange(len(self.firm_to_industry)), "industry": self.firm_to_industry.numpy()}).to_csv(out / "firms.csv", index=False)
-        pd.DataFrame(self.target_iot.numpy()).to_csv(out / "target_iot.csv", index=False)
+        pd.DataFrame(
+            {
+                "firm": np.arange(len(self.firm_to_industry)),
+                "industry": self.firm_to_industry.numpy(),
+            }
+        ).to_csv(out / "firms.csv", index=False)
+        pd.DataFrame(self.target_iot.numpy()).to_csv(
+            out / "target_iot.csv", index=False
+        )
         run = {
             "country_code": self.network_config.country_code,
             "year": self.network_config.country_year,
@@ -257,7 +284,11 @@ def generate_synthetic_network(
     """
     overrides = {
         k: v
-        for k, v in {"country_code": country, "country_year": year, "num_firms": num_firms}.items()
+        for k, v in {
+            "country_code": country,
+            "country_year": year,
+            "num_firms": num_firms,
+        }.items()
         if v is not None
     }
     base = network_config or NetworkConfig()
@@ -269,7 +300,7 @@ def generate_synthetic_network(
     n = network_config.num_firms
     pct = network_config.threshold_percentile_for_hill_deg
 
-    # 1. target table
+    # 1. target table and firm-to-industry assignment
     iot, _, num_industries = load_input_output_table(
         data_path=data_path,
         country_code=network_config.country_code,
@@ -277,30 +308,56 @@ def generate_synthetic_network(
         monetary_unit=network_config.monetary_unit,
         release=release,
     )
+    firm_to_industry = assign_firms_to_industries(n, iot)
 
     # 2. Burr degrees
-    avg_conn = torch.tensor(target_config.target_average_connection, dtype=torch.float32)
-    k_out, c_out, lam_out = get_parameters_for_burr_distribution(network_config.burr_alpha_outdeg, network_config.burr_var_log_outdeg, avg_conn)
-    k_in, c_in, lam_in = get_parameters_for_burr_distribution(network_config.burr_alpha_indeg, network_config.burr_var_log_indeg, avg_conn)
+    avg_conn = torch.tensor(
+        target_config.target_average_connection, dtype=torch.float32
+    )
+    k_out, c_out, lam_out = get_parameters_for_burr_distribution(
+        network_config.burr_alpha_outdeg, network_config.burr_var_log_outdeg, avg_conn
+    )
+    k_in, c_in, lam_in = get_parameters_for_burr_distribution(
+        network_config.burr_alpha_indeg, network_config.burr_var_log_indeg, avg_conn
+    )
     max_out = torch.tensor(network_config.burr_max_outdeg, dtype=torch.float32)
     max_in = torch.tensor(network_config.burr_max_indeg, dtype=torch.float32)
 
     out_deg, out_draws = _draw_until(
-        lambda: generate_burr_degrees(c_val=c_out, d_val=k_out, lam_val=lam_out, max_cutoff=max_out, num_of_firms=n),
+        lambda: generate_burr_degrees(
+            c_val=c_out,
+            d_val=k_out,
+            lam_val=lam_out,
+            max_cutoff=max_out,
+            num_of_firms=n,
+        ),
         lambda s: _accept_out(s, n, acceptance, pct),
         "out-degree",
         acceptance.max_attempts,
     )
     in_deg, in_draws = _draw_until(
-        lambda: generate_burr_degrees_matching_sum(c_val=c_in, d_val=k_in, lam_val=lam_in, max_cutoff=max_in, num_of_firms=n, degree_sum=out_deg.sum()),
+        lambda: generate_burr_degrees_matching_sum(
+            c_val=c_in,
+            d_val=k_in,
+            lam_val=lam_in,
+            max_cutoff=max_in,
+            num_of_firms=n,
+            degree_sum=out_deg.sum(),
+        ),
         lambda s: _accept_in(s, n, acceptance, pct),
         "in-degree",
         acceptance.max_attempts,
     )
 
     # 3. topology
-    out_deg = triangular_wedge_matching(in_deg_seq=in_deg, out_deg_seq=out_deg, noise_strength=network_config.noise_amount_for_reordering_burrkiko)
-    adj = directed_configuration_model(in_deg, out_deg)
+    out_deg = triangular_wedge_matching(
+        in_deg_seq=in_deg,
+        out_deg_seq=out_deg,
+        noise_strength=network_config.noise_amount_for_reordering_burrkiko,
+    )
+    adj = directed_configuration_model(
+        in_deg, out_deg, firm_to_industry, num_industries, iot
+    )
     in_deg_real, out_deg_real = compute_degrees_from_model(adj)
 
     # 4. strength fitnesses
@@ -313,7 +370,6 @@ def generate_synthetic_network(
         num_of_firms=n,
         monetary_unit=network_config.monetary_unit,
     )
-    firm_to_industry = assign_firms_to_industries(n, iot)
 
     # 5. weight exponents
     thetas = {
@@ -324,7 +380,9 @@ def generate_synthetic_network(
     }
     trials = None
     if optimize:
-        from network_generator.optuna_search.search_algo_fourparams import optuna_search_single_experiment
+        from network_generator.optuna_search.search_algo_fourparams import (
+            optuna_search_single_experiment,
+        )
 
         training_config = training_config or TrainingConfig()
         runner = optuna_search_single_experiment(
@@ -355,8 +413,15 @@ def generate_synthetic_network(
 
     # 6. weights, rescaled to the table
     weights = populate_weights_fourparams(
-        in_deg_real, out_deg_real, in_str, out_str, adj,
-        thetas["theta_k_in"], thetas["theta_k_out"], thetas["theta_f_in"], thetas["theta_f_out"],
+        in_deg_real,
+        out_deg_real,
+        in_str,
+        out_str,
+        adj,
+        thetas["theta_k_in"],
+        thetas["theta_k_out"],
+        thetas["theta_f_in"],
+        thetas["theta_f_out"],
     )
     weights = scale_by_iot(weights, iot, firm_to_industry)
 
