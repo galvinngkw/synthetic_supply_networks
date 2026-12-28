@@ -177,6 +177,11 @@ def diagnostics_to_latextable(
     left = df.iloc[:split_idx].reset_index(drop=True)
 
     right_rest = df.iloc[split_idx:].reset_index(drop=True)
+    iot_rmse_left_mask = left["Metric_original"].str.startswith("IOT RMSE")
+    iot_rmse_rows = left[iot_rmse_left_mask]
+    left = left[~iot_rmse_left_mask].reset_index(drop=True)
+    right_rest = pd.concat([right_rest, iot_rmse_rows], ignore_index=True)
+
     iot_rmse_mask = right_rest["Metric_original"].str.startswith("IOT RMSE")
     right = pd.concat(
         [right_rest[~iot_rmse_mask], right_rest[iot_rmse_mask]],
