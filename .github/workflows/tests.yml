@@ -37,21 +37,45 @@ jobs:
           uv venv --python 3.12 /tmp/venv
           uv pip install --python /tmp/venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
           uv pip install --python /tmp/venv/bin/python dist/*.whl
-      - name: Generate a small network from outside the repository, with tables from the mirror
+      - name: Check the installed wheel and load HUN 2015 from the mirror
         working-directory: /tmp
         run: |
           /tmp/venv/bin/python - <<'EOF'
-          import os, warnings, zipfile, glob
+          import os, zipfile, glob
+          import torch
           import network_generator.config as c
-          from network_generator import DegreeAcceptance, NetworkConfig, generate_synthetic_network
+          from network_generator import NetworkConfig
+          from network_generator.data_iot import load_input_output_table
 
           assert not c.IN_CHECKOUT and c.DATA_PATH is None, (c.IN_CHECKOUT, c.DATA_PATH)
           NetworkConfig()  # default YAMLs load from the packaged copy
           wheel = glob.glob(os.path.join(os.environ["GITHUB_WORKSPACE"], "dist", "*.whl"))[0]
           assert not [n for n in zipfile.ZipFile(wheel).namelist() if n.endswith((".pkl", ".npz"))], "wheel must not contain tables"
 
-          warnings.simplefilter("ignore")
           # No data_path: an installed package downloads the table from the pinned GitHub release.
-          result = generate_synthetic_network("HUN", 2015, num_firms=2_000, acceptance=DegreeAcceptance.none(), seed=0)
-          print(result.iot_report().to_string())
+          iot, _, industries = load_input_output_table(country_code="HUN", year=2015)
+          assert iot.shape == (industries, industries)
+          assert torch.isfinite(iot).all() and (iot > 0).any()
+          EOF
+      - name: Generate a small network with the installed package
+        working-directory: /tmp
+        run: |
+          /tmp/venv/bin/python - <<'EOF'
+          import pickle
+          import tempfile
+          from pathlib import Path
+          from network_generator import DegreeAcceptance, generate_synthetic_network
+
+          # Both industries have enough firms to cover all four flows at this size.
+          with tempfile.TemporaryDirectory() as directory:
+              table = Path(directory) / "toy.pkl"
+              table.write_bytes(pickle.dumps({2015: [[1., 2.], [3., 4.]]}))
+              result = generate_synthetic_network(
+                  "AAA", 2015, num_firms=2_000, data_path=table,
+                  acceptance=DegreeAcceptance.none(), seed=0,
+              )
+          report = result.iot_report()
+          print(report.to_string())
+          assert report["uncovered_cells"] == 0
+          assert abs(report["relative_total_error"]) < 1e-4
           EOF
